@@ -5,6 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>mini-Kiro</title>
   <link rel="stylesheet" href="/static/style.css" />
+  <!-- Markdown rendering -->
+  <script src="https://cdn.jsdelivr.net/npm/marked@13.0.0/marked.min.js"></script>
+  <!-- Syntax highlighting -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/atom-one-dark.min.css" />
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/languages/python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/languages/javascript.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/languages/typescript.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/languages/bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/languages/json.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/languages/css.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/languages/xml.min.js"></script>
 </head>
 <body>
   <div class="app">
@@ -16,9 +28,24 @@
           <p class="subtitle">AI coding agent &middot; DigitalOcean Inference</p>
         </div>
       </div>
-      <div class="status" id="status">
-        <span class="dot" id="status-dot"></span>
-        <span id="status-text">memeriksa...</span>
+
+      <div class="controls">
+        <label class="control" title="Pilih model">
+          <span class="control-label">Model</span>
+          <select id="model-select">
+            <option value="">memuat…</option>
+          </select>
+        </label>
+
+        <label class="control toggle" title="Minta persetujuan sebelum tool berisiko (write/edit/run)">
+          <input type="checkbox" id="approval-toggle" checked />
+          <span class="control-label">Mode aman</span>
+        </label>
+
+        <div class="status" id="status">
+          <span class="dot" id="status-dot"></span>
+          <span id="status-text">memeriksa…</span>
+        </div>
       </div>
     </header>
 
@@ -40,6 +67,9 @@
           id="input"
           placeholder="Tanyakan sesuatu atau beri tugas... (Enter untuk kirim, Shift+Enter baris baru)"
           rows="1"></textarea>
+        <button id="stop" class="stop-btn hidden" title="Hentikan">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+        </button>
         <button id="send" title="Kirim">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
         </button>
