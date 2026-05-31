@@ -10,9 +10,12 @@ perintah shell** — semua dibatasi (sandboxed) di dalam folder `workspace/`.
 
 - 🧠 **Agent loop** dengan tool calling (format OpenAI-compatible).
 - ⚡ **Streaming** jawaban token demi token via Server-Sent Events.
-- 🔧 4 tools: `read_file`, `write_file`, `list_directory`, `run_command`.
-- 🛡️ **Sandbox**: semua operasi file dibatasi di dalam `workspace/`.
-- 🎨 UI chat ala Kiro: tampilan tool yang dipanggil + bisa diperluas.
+- 🎨 **Markdown lengkap** + syntax highlighting (highlight.js, tema atom-one-dark).
+- 🔧 **5 tools**: `read_file`, `write_file`, `edit_file`, `list_directory`, `run_command`.
+- 🛡️ **Mode aman** (toggle): minta persetujuan sebelum tool berisiko (write/edit/run).
+- 🛑 **Tombol Stop**: hentikan agent yang sedang berjalan kapan saja.
+- 🔀 **Pilih model dari UI**: dropdown daftar model DigitalOcean.
+- 🔒 **Sandbox**: semua operasi file dibatasi di dalam `workspace/`.
 
 ## Arsitektur
 
@@ -83,6 +86,25 @@ software-engineering/
 - "Buat file `hello.py` yang mencetak 'Halo dunia' lalu jalankan."
 - "Tampilkan isi folder workspace."
 - "Buat skrip Python untuk menghitung 100 bilangan prima pertama."
+- "Edit `hello.py` agar mencetak 'Halo Indonesia' (pakai edit_file)."
+
+## Mode aman & approval
+
+Saat toggle **Mode aman** aktif (default), setiap kali agent ingin memanggil
+`write_file`, `edit_file`, atau `run_command`, UI akan menampilkan kartu
+permintaan persetujuan. Klik **Izinkan** untuk lanjut atau **Tolak** untuk
+membatalkan langkah itu (model akan menerima feedback dan bisa memilih
+pendekatan lain).
+
+## API endpoints
+
+| Method | Path | Keterangan |
+|--------|------|------------|
+| GET | `/api/health` | Status konfigurasi & nama model default |
+| GET | `/api/models` | Daftar model (dari DigitalOcean atau fallback) |
+| POST | `/api/chat` | Stream SSE: `{session_id, message, model?, approval_mode?}` |
+| POST | `/api/approve` | Resolusi approval: `{request_id, decision: "approve"|"reject"}` |
+| POST | `/api/reset` | Reset riwayat sesi |
 
 ## Catatan keamanan
 
