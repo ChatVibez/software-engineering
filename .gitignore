@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Environment
+.env
+
+# Agent workspace (file yang dibuat agent saat runtime)
+workspace/*
+!workspace/.gitkeep
+
+# OS
+.DS_Store

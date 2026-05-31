@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>mini-Kiro</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">◆</span>
+        <div>
+          <h1>mini-Kiro</h1>
+          <p class="subtitle">AI coding agent &middot; DigitalOcean Inference</p>
+        </div>
+      </div>
+      <div class="status" id="status">
+        <span class="dot" id="status-dot"></span>
+        <span id="status-text">memeriksa...</span>
+      </div>
+    </header>
+
+    <main class="chat" id="chat">
+      <div class="welcome" id="welcome">
+        <h2>Selamat datang di mini-Kiro 👋</h2>
+        <p>Asisten coding yang bisa membaca, menulis file, dan menjalankan perintah di workspace.</p>
+        <div class="examples">
+          <button class="example">Buat file hello.py yang mencetak "Halo dunia"</button>
+          <button class="example">Tampilkan isi folder workspace</button>
+          <button class="example">Buat skrip Python untuk menghitung bilangan prima lalu jalankan</button>
+        </div>
+      </div>
+    </main>
+
+    <footer class="composer">
+      <div class="composer-inner">
+        <textarea
+          id="input"
+          placeholder="Tanyakan sesuatu atau beri tugas... (Enter untuk kirim, Shift+Enter baris baru)"
+          rows="1"></textarea>
+        <button id="send" title="Kirim">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+        </button>
+      </div>
+      <button id="reset" class="reset-btn">Reset percakapan</button>
+    </footer>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
