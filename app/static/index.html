@@ -68,9 +68,17 @@
             <span class="control-label">Mode aman</span>
           </label>
 
+          <button id="settings-btn" class="icon-btn" title="System prompt sesi ini">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+
           <div class="status" id="status">
             <span class="dot" id="status-dot"></span>
             <span id="status-text">memeriksa…</span>
+          </div>
+
+          <div class="usage hidden" id="usage" title="Token usage giliran terakhir">
+            <span id="usage-text">—</span>
           </div>
         </div>
       </header>
@@ -114,6 +122,33 @@
         </button>
       </div>
       <pre class="modal-body"><code id="file-modal-body"></code></pre>
+    </div>
+  </div>
+
+  <!-- ========== System prompt editor modal ========== -->
+  <div class="modal hidden" id="prompt-modal">
+    <div class="modal-backdrop"></div>
+    <div class="modal-content prompt-modal-content">
+      <div class="modal-head">
+        <span class="modal-title">System prompt — sesi ini</span>
+        <button class="icon-btn" id="prompt-modal-close" title="Tutup">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="prompt-modal-body">
+        <p class="prompt-help">
+          Custom prompt khusus untuk sesi ini. Kosongkan untuk pakai default.
+        </p>
+        <textarea id="prompt-textarea" placeholder="Tulis system prompt khusus di sini, atau biarkan kosong untuk pakai default…"></textarea>
+        <details class="prompt-default">
+          <summary>Lihat default prompt</summary>
+          <pre id="prompt-default-text"></pre>
+        </details>
+        <div class="prompt-actions">
+          <button id="prompt-reset" class="btn-secondary">Reset ke default</button>
+          <button id="prompt-save" class="btn-primary">Simpan</button>
+        </div>
+      </div>
     </div>
   </div>
 

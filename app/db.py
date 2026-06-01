@@ -30,10 +30,11 @@ def _init_db() -> None:
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS sessions (
-                id          TEXT PRIMARY KEY,
-                title       TEXT NOT NULL,
-                created_at  REAL NOT NULL,
-                updated_at  REAL NOT NULL
+                id            TEXT PRIMARY KEY,
+                title         TEXT NOT NULL,
+                created_at    REAL NOT NULL,
+                updated_at    REAL NOT NULL,
+                system_prompt TEXT
             );
             CREATE TABLE IF NOT EXISTS messages (
                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -49,6 +50,12 @@ def _init_db() -> None:
                 ON messages(session_id, id);
             """
         )
+        # Migrasi: tambahkan kolom system_prompt jika DB lama (dari Sprint 3)
+        cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
+        }
+        if "system_prompt" not in cols:
+            conn.execute("ALTER TABLE sessions ADD COLUMN system_prompt TEXT")
 
 
 @contextmanager
@@ -80,7 +87,8 @@ def create_session(title: str = "Chat baru") -> dict:
 def get_session(session_id: str) -> Optional[dict]:
     with _connect() as c:
         row = c.execute(
-            "SELECT id, title, created_at, updated_at FROM sessions WHERE id = ?",
+            "SELECT id, title, created_at, updated_at, system_prompt "
+            "FROM sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
     return dict(row) if row else None
@@ -105,6 +113,16 @@ def rename_session(session_id: str, title: str) -> bool:
         cur = c.execute(
             "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
             (title, time.time(), session_id),
+        )
+    return cur.rowcount > 0
+
+
+def set_system_prompt(session_id: str, prompt: Optional[str]) -> bool:
+    """Setel system prompt khusus untuk sesi. Pass None untuk reset ke default."""
+    with _connect() as c:
+        cur = c.execute(
+            "UPDATE sessions SET system_prompt = ?, updated_at = ? WHERE id = ?",
+            (prompt, time.time(), session_id),
         )
     return cur.rowcount > 0
 

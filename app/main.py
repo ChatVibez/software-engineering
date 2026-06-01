@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import agent, config, db, tools
+from .processes import cleanup_all as _cleanup_processes, list_processes as _list_processes
 
 app = FastAPI(title="mini-Kiro", description="AI coding agent web app (DigitalOcean)")
 
@@ -140,6 +141,36 @@ def get_session_messages(session_id: str):
 
 
 # ---------------------------------------------------------------------------
+# System prompt per-session
+# ---------------------------------------------------------------------------
+class SystemPromptRequest(BaseModel):
+    prompt: Optional[str] = None  # None / "" -> reset ke default
+
+
+@app.get("/api/sessions/{session_id}/system_prompt")
+def get_session_system_prompt(session_id: str):
+    s = db.get_session(session_id)
+    if not s:
+        raise HTTPException(status_code=404, detail="Sesi tidak ditemukan")
+    return {
+        "session_id": session_id,
+        "custom_prompt": s.get("system_prompt"),
+        "default_prompt": agent.get_default_system_prompt(),
+        "is_custom": bool(s.get("system_prompt")),
+    }
+
+
+@app.put("/api/sessions/{session_id}/system_prompt")
+def set_session_system_prompt(session_id: str, req: SystemPromptRequest):
+    if not db.get_session(session_id):
+        raise HTTPException(status_code=404, detail="Sesi tidak ditemukan")
+    # Empty string atau None -> reset ke default
+    prompt = (req.prompt or "").strip() or None
+    db.set_system_prompt(session_id, prompt)
+    return {"ok": True, "is_custom": prompt is not None}
+
+
+# ---------------------------------------------------------------------------
 # Chat (SSE)
 # ---------------------------------------------------------------------------
 @app.post("/api/chat")
@@ -263,6 +294,19 @@ def read_file_content(path: str = Query(...)):
         "truncated": truncated,
         "size": target.stat().st_size,
     }
+
+
+# ---------------------------------------------------------------------------
+# Background processes (read-only listing untuk UI)
+# ---------------------------------------------------------------------------
+@app.get("/api/processes")
+def list_bg_processes():
+    return {"processes": _list_processes()}
+
+
+@app.on_event("shutdown")
+def _shutdown():
+    _cleanup_processes()
 
 
 # ---------------------------------------------------------------------------
