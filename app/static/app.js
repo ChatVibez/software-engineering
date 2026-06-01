@@ -22,6 +22,17 @@ const fileModalTitle = document.getElementById("file-modal-title");
 const fileModalBody = document.getElementById("file-modal-body");
 const fileModalClose = document.getElementById("file-modal-close");
 
+// Sprint 4 elements
+const settingsBtn = document.getElementById("settings-btn");
+const promptModal = document.getElementById("prompt-modal");
+const promptModalClose = document.getElementById("prompt-modal-close");
+const promptTextarea = document.getElementById("prompt-textarea");
+const promptDefaultText = document.getElementById("prompt-default-text");
+const promptResetBtn = document.getElementById("prompt-reset");
+const promptSaveBtn = document.getElementById("prompt-save");
+const usageBadge = document.getElementById("usage");
+const usageText = document.getElementById("usage-text");
+
 // ---------- State ----------
 let currentSessionId = localStorage.getItem("mk_session") || null;
 let currentFilePath = "";
@@ -471,7 +482,29 @@ async function sendMessage(text) {
           textBlock = null;
         }
         const card = addToolCard(bubble, evt.name, evt.arguments);
+        card.classList.add("running");
         bubble._lastTool = card;
+        // Untuk run_command (yang biasanya streaming), buka body langsung
+        if (evt.name === "run_command") {
+          card.querySelector(".tool-body").classList.remove("hidden");
+        }
+        break;
+      }
+      case "tool_output_chunk": {
+        const card = bubble._lastTool;
+        if (!card) break;
+        // Pastikan body terbuka
+        card.querySelector(".tool-body").classList.remove("hidden");
+        let live = card.querySelector(".tool-live");
+        if (!live) {
+          live = document.createElement("div");
+          live.className = "tool-live";
+          // Sisipkan setelah head
+          card.appendChild(live);
+        }
+        live.textContent += evt.content;
+        live.scrollTop = live.scrollHeight;
+        scrollChatDown();
         break;
       }
       case "awaiting_approval":
@@ -481,13 +514,21 @@ async function sendMessage(text) {
       case "tool_result": {
         const card = bubble._lastTool;
         if (card) {
+          card.classList.remove("running");
           card.classList.add("done");
           card.querySelector(".tool-icon").textContent = "✓";
+          // Hilangkan live block (digantikan ringkasan akhir)
+          const live = card.querySelector(".tool-live");
+          if (live) live.remove();
           card.querySelector(".tool-body").textContent = evt.result;
           if (evt.meta) addDiffToCard(card, evt.meta);
         }
         const pending = bubble.querySelector(".approval:not(.resolved)");
         if (pending) pending.classList.add("resolved");
+        break;
+      }
+      case "usage": {
+        showUsage(evt);
         break;
       }
       case "error": {
@@ -662,6 +703,73 @@ if (localStorage.getItem("mk_sidebar_collapsed") === "true") {
 // Welcome examples (initial render)
 document.querySelectorAll(".example").forEach((btn) => {
   btn.addEventListener("click", () => sendMessage(btn.textContent));
+});
+
+// =============================================================
+// USAGE BADGE (token counter)
+// =============================================================
+function showUsage(evt) {
+  const total = evt.total_tokens || 0;
+  const prompt = evt.prompt_tokens || 0;
+  const completion = evt.completion_tokens || 0;
+  usageText.textContent = `${total} tok (${prompt}p · ${completion}c)`;
+  usageBadge.classList.remove("hidden");
+  usageBadge.classList.add("fresh");
+  setTimeout(() => usageBadge.classList.remove("fresh"), 1500);
+}
+
+// =============================================================
+// SYSTEM PROMPT EDITOR
+// =============================================================
+async function openPromptModal() {
+  if (!currentSessionId) {
+    // Buat sesi dulu agar prompt punya tempat disimpan
+    await createNewSession();
+  }
+  try {
+    const r = await fetch(`/api/sessions/${currentSessionId}/system_prompt`);
+    if (!r.ok) throw new Error("not found");
+    const data = await r.json();
+    promptTextarea.value = data.custom_prompt || "";
+    promptDefaultText.textContent = data.default_prompt;
+    promptModal.classList.remove("hidden");
+    promptTextarea.focus();
+  } catch (e) {
+    alert("Gagal memuat system prompt: " + e.message);
+  }
+}
+
+async function savePrompt() {
+  if (!currentSessionId) return;
+  const value = promptTextarea.value.trim();
+  await fetch(`/api/sessions/${currentSessionId}/system_prompt`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: value || null }),
+  });
+  promptModal.classList.add("hidden");
+}
+
+async function resetPrompt() {
+  if (!currentSessionId) return;
+  if (!confirm("Reset system prompt ke default?")) return;
+  await fetch(`/api/sessions/${currentSessionId}/system_prompt`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: null }),
+  });
+  promptTextarea.value = "";
+}
+
+settingsBtn.addEventListener("click", openPromptModal);
+promptModalClose.addEventListener("click", () => promptModal.classList.add("hidden"));
+promptModal.querySelector(".modal-backdrop").addEventListener("click", () => promptModal.classList.add("hidden"));
+promptSaveBtn.addEventListener("click", savePrompt);
+promptResetBtn.addEventListener("click", resetPrompt);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !promptModal.classList.contains("hidden")) {
+    promptModal.classList.add("hidden");
+  }
 });
 
 // =============================================================

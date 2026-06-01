@@ -12,11 +12,18 @@ hilang saat server restart.
 
 - 🧠 **Agent loop** dengan tool calling (format OpenAI-compatible).
 - ⚡ **Streaming** jawaban token demi token via Server-Sent Events.
+- 📊 **Token counter** real-time di topbar (prompt + completion + total).
 - 🎨 **Markdown lengkap** + syntax highlighting (highlight.js).
-- 🔧 **5 tools**: `read_file`, `write_file`, `edit_file`, `list_directory`, `run_command`.
-- 🛡️ **Mode aman**: minta persetujuan sebelum tool berisiko (write/edit/run).
+- 🔧 **15 tools**:
+  - File: `read_file`, `write_file`, `edit_file`, `list_directory`, `grep_search`
+  - Shell: `run_command` (output di-stream live)
+  - Background: `start_process`, `list_processes`, `read_process_output`, `stop_process`
+  - Web: `web_search`, `web_fetch`
+  - Git: `git_status`, `git_diff`, `git_log`
+- 🛡️ **Mode aman**: minta persetujuan sebelum tool berisiko (write/edit/run/start/stop process).
 - 🛑 **Tombol Stop**: hentikan agent kapan saja.
 - 🔀 **Pilih model dari UI**: dropdown daftar model DigitalOcean.
+- ⚙️ **System prompt editor**: kustomisasi prompt per-sesi.
 - 🔒 **Sandbox**: semua operasi file dibatasi di dalam `workspace/`.
 - 💾 **Persistence SQLite**: percakapan tersimpan & bertahan saat restart.
 - 📑 **Sidebar multi-sesi**: daftar percakapan + tombol "Chat baru", rename & delete.
@@ -77,10 +84,11 @@ Buka `http://127.0.0.1:8000` di browser.
 software-engineering/
 ├── app/
 │   ├── config.py        # Variabel environment & path workspace
-│   ├── db.py            # Persistence SQLite (sessions + messages)
-│   ├── tools.py         # 5 tools + skema OpenAI + sandbox + diff metadata
+│   ├── db.py            # Persistence SQLite (sessions + messages + system_prompt)
+│   ├── tools.py         # 15 tools (iterator) + skema OpenAI + sandbox + diff
+│   ├── processes.py     # Manager untuk long-running background processes
 │   ├── do_client.py     # Klien OpenAI yang mengarah ke DigitalOcean
-│   ├── agent.py         # Agent loop streaming + tool calling + approval
+│   ├── agent.py         # Agent loop streaming + tool calling + approval + usage
 │   ├── main.py          # FastAPI endpoints
 │   └── static/          # Frontend (HTML, CSS, JS)
 ├── data/                # SQLite DB (auto-created, gitignored)
@@ -101,8 +109,11 @@ software-engineering/
 | PATCH | `/api/sessions/{id}` | Rename `{title}` |
 | DELETE | `/api/sessions/{id}` | Hapus sesi (cascade pesan) |
 | GET | `/api/sessions/{id}/messages` | Riwayat pesan (untuk re-render UI) |
+| GET | `/api/sessions/{id}/system_prompt` | Custom + default prompt sesi |
+| PUT | `/api/sessions/{id}/system_prompt` | Set/reset custom prompt: `{prompt: string\|null}` |
 | POST | `/api/chat` | Stream SSE: `{session_id, message, model?, approval_mode?}` |
 | POST | `/api/approve` | Resolusi approval: `{request_id, decision}` |
+| GET | `/api/processes` | Daftar background processes aktif |
 | GET | `/api/files?path=` | Daftar isi direktori workspace |
 | GET | `/api/files/content?path=` | Baca isi sebuah file (preview, max 200KB) |
 
@@ -119,6 +130,10 @@ keputusanmu.
 - "Tampilkan isi folder workspace."
 - "Buat skrip Python untuk menghitung 100 bilangan prima pertama."
 - "Edit `hello.py` agar mencetak 'Halo Indonesia' (pakai edit_file)."
+- "Cari semua TODO di kode (pakai grep_search)."
+- "Cari di web tentang FastAPI dependency injection lalu rangkum."
+- "Jalankan server Python http.server di background, lalu cek log-nya."
+- "Tampilkan git log 5 commit terakhir."
 
 ## Catatan keamanan
 

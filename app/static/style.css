@@ -640,3 +640,124 @@ body {
   .status { display: none; }
   .subtitle { display: none; }
 }
+
+
+
+/* ===========================================================
+   Sprint 4: usage badge + prompt modal + live tool output
+   =========================================================== */
+.usage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-family: var(--mono);
+  color: var(--text-dim);
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  border-radius: 20px;
+}
+.usage.hidden { display: none; }
+.usage.fresh { color: var(--accent-2); border-color: var(--accent-2); }
+
+#settings-btn {
+  width: 30px;
+  height: 30px;
+}
+
+/* Prompt editor modal */
+.prompt-modal-content {
+  width: 700px;
+  max-width: 90%;
+}
+.prompt-modal-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.prompt-help {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+#prompt-textarea {
+  background: #0a0c11;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+  min-height: 220px;
+  max-height: 50vh;
+  outline: none;
+}
+#prompt-textarea:focus { border-color: var(--accent); }
+.prompt-default summary {
+  cursor: pointer;
+  color: var(--accent-2);
+  font-size: 12px;
+  user-select: none;
+}
+.prompt-default summary:hover { text-decoration: underline; }
+.prompt-default pre {
+  background: #0a0c11;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.prompt-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.btn-primary {
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-primary:hover { opacity: .85; }
+.btn-secondary {
+  background: var(--bg-elev-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 8px 16px;
+  border-radius: 7px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.btn-secondary:hover { border-color: var(--red); color: var(--red); }
+
+/* Live tool output (saat run_command sedang stream) */
+.tool.running .tool-icon { color: var(--accent-2); animation: spin 1.5s linear infinite; }
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.tool-live {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  background: #0a0c11;
+  color: var(--green);
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 280px;
+  overflow-y: auto;
+}
