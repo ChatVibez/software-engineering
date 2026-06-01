@@ -1,17 +1,30 @@
-// mini-Kiro frontend: chat UI + Server-Sent Events streaming + approval flow
+// mini-Kiro frontend: sidebar (sessions + files) + chat + SSE + approval + diff
 
+// ---------- Element refs ----------
 const chatEl = document.getElementById("chat");
 const inputEl = document.getElementById("input");
 const sendBtn = document.getElementById("send");
 const stopBtn = document.getElementById("stop");
-const resetBtn = document.getElementById("reset");
 const statusDot = document.getElementById("status-dot");
 const statusText = document.getElementById("status-text");
-const welcomeEl = document.getElementById("welcome");
 const modelSelect = document.getElementById("model-select");
 const approvalToggle = document.getElementById("approval-toggle");
+const sessionListEl = document.getElementById("session-list");
+const newChatBtn = document.getElementById("new-chat");
+const sidebarEl = document.getElementById("sidebar");
+const sidebarToggleBtn = document.getElementById("sidebar-toggle");
+const sessionTitleEl = document.getElementById("session-title");
+const fileListEl = document.getElementById("file-list");
+const fileBreadcrumbEl = document.getElementById("file-breadcrumb");
+const refreshFilesBtn = document.getElementById("refresh-files");
+const fileModal = document.getElementById("file-modal");
+const fileModalTitle = document.getElementById("file-modal-title");
+const fileModalBody = document.getElementById("file-modal-body");
+const fileModalClose = document.getElementById("file-modal-close");
 
-let sessionId = localStorage.getItem("mk_session") || null;
+// ---------- State ----------
+let currentSessionId = localStorage.getItem("mk_session") || null;
+let currentFilePath = "";
 let busy = false;
 let currentController = null;
 
@@ -22,31 +35,218 @@ marked.setOptions({
   highlight: (code, lang) => {
     if (lang && hljs.getLanguage(lang)) {
       try { return hljs.highlight(code, { language: lang }).value; }
-      catch { /* fallthrough */ }
+      catch {}
     }
     try { return hljs.highlightAuto(code).value; }
     catch { return code; }
   },
 });
-
-function renderMarkdown(text) {
-  return marked.parse(text || "");
-}
-
+function renderMarkdown(text) { return marked.parse(text || ""); }
 function highlightCodeBlocks(root) {
-  root.querySelectorAll("pre code:not(.hljs)").forEach((block) => {
-    try { hljs.highlightElement(block); } catch { /* ignore */ }
+  root.querySelectorAll("pre code:not(.hljs)").forEach((b) => {
+    try { hljs.highlightElement(b); } catch {}
   });
 }
 
 // ---------- Util ----------
 function escapeHtml(s) {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
-function scrollDown() { chatEl.scrollTop = chatEl.scrollHeight; }
-function clearWelcome() { if (welcomeEl) welcomeEl.remove(); }
+function scrollChatDown() { chatEl.scrollTop = chatEl.scrollHeight; }
 
-// ---------- Pembuat elemen pesan ----------
+// =============================================================
+// SESSIONS
+// =============================================================
+async function loadSessions() {
+  try {
+    const r = await fetch("/api/sessions");
+    const data = await r.json();
+    renderSessionList(data.sessions);
+  } catch {
+    sessionListEl.innerHTML = '<div class="session-list-empty">gagal memuat</div>';
+  }
+}
+
+function renderSessionList(sessions) {
+  if (!sessions || sessions.length === 0) {
+    sessionListEl.innerHTML = '<div class="session-list-empty">Belum ada percakapan.<br>Klik + untuk mulai.</div>';
+    return;
+  }
+  sessionListEl.innerHTML = "";
+  for (const s of sessions) {
+    const item = document.createElement("div");
+    item.className = "session-item" + (s.id === currentSessionId ? " active" : "");
+    item.dataset.id = s.id;
+    item.innerHTML = `
+      <span class="session-item-title">${escapeHtml(s.title)}</span>
+      <div class="session-actions">
+        <button class="btn-rename" title="Rename">✎</button>
+        <button class="btn-del" title="Hapus">🗑</button>
+      </div>`;
+    item.addEventListener("click", (e) => {
+      if (e.target.closest(".session-actions")) return;
+      switchToSession(s.id);
+    });
+    item.querySelector(".btn-rename").addEventListener("click", (e) => {
+      e.stopPropagation();
+      renameSession(s);
+    });
+    item.querySelector(".btn-del").addEventListener("click", (e) => {
+      e.stopPropagation();
+      deleteSession(s);
+    });
+    sessionListEl.appendChild(item);
+  }
+}
+
+async function createNewSession() {
+  const r = await fetch("/api/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  const s = await r.json();
+  currentSessionId = s.id;
+  localStorage.setItem("mk_session", s.id);
+  await loadSessions();
+  await loadMessagesForCurrent();
+  inputEl.focus();
+}
+
+async function switchToSession(id) {
+  currentSessionId = id;
+  localStorage.setItem("mk_session", id);
+  await loadSessions();
+  await loadMessagesForCurrent();
+}
+
+async function renameSession(s) {
+  const newTitle = prompt("Nama baru:", s.title);
+  if (!newTitle || newTitle.trim() === s.title) return;
+  await fetch(`/api/sessions/${s.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: newTitle.trim() }),
+  });
+  await loadSessions();
+  if (s.id === currentSessionId) sessionTitleEl.textContent = newTitle.trim();
+}
+
+async function deleteSession(s) {
+  if (!confirm(`Hapus percakapan "${s.title}"?`)) return;
+  await fetch(`/api/sessions/${s.id}`, { method: "DELETE" });
+  if (s.id === currentSessionId) {
+    currentSessionId = null;
+    localStorage.removeItem("mk_session");
+    chatEl.innerHTML = "";
+    sessionTitleEl.textContent = "mini-Kiro";
+  }
+  await loadSessions();
+}
+
+// =============================================================
+// LOAD MESSAGES (re-render history when switching sessions)
+// =============================================================
+async function loadMessagesForCurrent() {
+  chatEl.innerHTML = "";
+  if (!currentSessionId) {
+    showWelcome();
+    sessionTitleEl.textContent = "mini-Kiro";
+    return;
+  }
+  try {
+    const [sessionR, msgsR] = await Promise.all([
+      fetch(`/api/sessions/${currentSessionId}`),
+      fetch(`/api/sessions/${currentSessionId}/messages`),
+    ]);
+    if (!sessionR.ok) {
+      // sesi sudah dihapus di server
+      currentSessionId = null;
+      localStorage.removeItem("mk_session");
+      showWelcome();
+      sessionTitleEl.textContent = "mini-Kiro";
+      return;
+    }
+    const session = await sessionR.json();
+    sessionTitleEl.textContent = session.title;
+    const { messages } = await msgsR.json();
+    if (!messages || messages.length === 0) {
+      showWelcome();
+      return;
+    }
+    renderHistoricalMessages(messages);
+  } catch (e) {
+    console.error(e);
+    showWelcome();
+  }
+}
+
+function showWelcome() {
+  chatEl.innerHTML = `
+    <div class="welcome">
+      <h2>Selamat datang di mini-Kiro 👋</h2>
+      <p>Asisten coding yang bisa membaca, menulis file, dan menjalankan perintah di workspace.</p>
+      <div class="examples">
+        <button class="example">Buat file hello.py yang mencetak "Halo dunia"</button>
+        <button class="example">Tampilkan isi folder workspace</button>
+        <button class="example">Buat skrip Python untuk menghitung bilangan prima lalu jalankan</button>
+      </div>
+    </div>`;
+  chatEl.querySelectorAll(".example").forEach((btn) => {
+    btn.addEventListener("click", () => sendMessage(btn.textContent));
+  });
+}
+
+function renderHistoricalMessages(messages) {
+  // Pasangkan tool_calls dengan tool results agar bisa di-render sebagai kartu
+  const toolResultById = {};
+  for (const m of messages) {
+    if (m.role === "tool" && m.tool_call_id) toolResultById[m.tool_call_id] = m.content;
+  }
+
+  let activeBubble = null;
+  for (const m of messages) {
+    if (m.role === "user") {
+      const b = addMessage("user");
+      const c = addTextBlock(b);
+      c.classList.remove("cursor-blink");
+      c.textContent = m.content || "";
+      activeBubble = null;
+    } else if (m.role === "assistant") {
+      const b = addMessage("assistant");
+      activeBubble = b;
+      if (m.content) {
+        const c = addTextBlock(b);
+        c.classList.remove("cursor-blink");
+        c.innerHTML = renderMarkdown(m.content);
+        highlightCodeBlocks(c);
+      }
+      if (m.tool_calls) {
+        for (const tc of m.tool_calls) {
+          let args = {};
+          try { args = JSON.parse(tc.function.arguments || "{}"); } catch {}
+          const card = addToolCard(b, tc.function.name, args);
+          card.classList.add("done");
+          card.querySelector(".tool-icon").textContent = "✓";
+          const result = toolResultById[tc.id];
+          if (result !== undefined) {
+            card.querySelector(".tool-body").textContent = result;
+          }
+        }
+      }
+    }
+    // role=tool sudah di-pair di atas, skip
+  }
+}
+
+// =============================================================
+// MESSAGE BUILDERS
+// =============================================================
+function clearWelcome() {
+  const w = chatEl.querySelector(".welcome");
+  if (w) w.remove();
+}
+
 function addMessage(role) {
   clearWelcome();
   const msg = document.createElement("div");
@@ -58,7 +258,7 @@ function addMessage(role) {
       <div class="role-name">${name}</div>
     </div>`;
   chatEl.appendChild(msg);
-  scrollDown();
+  scrollChatDown();
   return msg.querySelector(".bubble");
 }
 
@@ -83,9 +283,49 @@ function addToolCard(bubble, name, args) {
   bubble.appendChild(card);
   card.querySelector(".tool-head").addEventListener("click", () => {
     card.querySelector(".tool-body").classList.toggle("hidden");
+    const diff = card.querySelector(".tool-diff");
+    if (diff) diff.classList.toggle("hidden");
   });
-  scrollDown();
+  scrollChatDown();
   return card;
+}
+
+function addDiffToCard(card, meta) {
+  if (!meta || !meta.diff) return;
+  const wrap = document.createElement("div");
+  wrap.className = "tool-diff";
+  const stat = document.createElement("div");
+  stat.className = "diff-stat";
+  const op = meta.operation === "create" ? "Dibuat" : meta.operation === "edit" ? "Diedit" : "Ditimpa";
+  stat.innerHTML = `
+    <span><strong>${op}</strong></span>
+    <span class="added">+${meta.added}</span>
+    <span class="removed">−${meta.removed}</span>
+    <span class="filepath">${escapeHtml(meta.path)}${meta.truncated ? " (truncated)" : ""}</span>`;
+  wrap.appendChild(stat);
+
+  for (const line of meta.diff.split("\n")) {
+    const div = document.createElement("div");
+    div.className = "diff-line";
+    if (line.startsWith("+++") || line.startsWith("---")) {
+      div.classList.add("meta");
+    } else if (line.startsWith("@@")) {
+      div.classList.add("hunk");
+    } else if (line.startsWith("+")) {
+      div.classList.add("add");
+    } else if (line.startsWith("-")) {
+      div.classList.add("del");
+    } else {
+      div.classList.add("ctx");
+    }
+    div.textContent = line || " ";
+    wrap.appendChild(div);
+  }
+  // Sembunyikan jika tool body sedang hidden
+  if (card.querySelector(".tool-body").classList.contains("hidden")) {
+    wrap.classList.add("hidden");
+  }
+  card.appendChild(wrap);
 }
 
 function addApprovalCard(bubble, requestId, name, args) {
@@ -105,10 +345,9 @@ function addApprovalCard(bubble, requestId, name, args) {
     </div>`;
   card.querySelector(".approval-args").textContent = JSON.stringify(args, null, 2);
   bubble.appendChild(card);
-
   card.querySelector(".btn-approve").addEventListener("click", () => decide(card, "approve"));
   card.querySelector(".btn-reject").addEventListener("click", () => decide(card, "reject"));
-  scrollDown();
+  scrollChatDown();
   return card;
 }
 
@@ -130,14 +369,21 @@ async function decide(card, decision) {
   }
 }
 
-// ---------- Kirim pesan ----------
+// =============================================================
+// SEND MESSAGE
+// =============================================================
 async function sendMessage(text) {
   if (!text.trim() || busy) return;
+
+  // Pastikan ada session aktif
+  if (!currentSessionId) {
+    await createNewSession();
+  }
+
   busy = true;
   sendBtn.disabled = true;
   stopBtn.classList.remove("hidden");
 
-  // Pesan pengguna
   const userBubble = addMessage("user");
   const userContent = addTextBlock(userBubble);
   userContent.classList.remove("cursor-blink");
@@ -145,7 +391,6 @@ async function sendMessage(text) {
   inputEl.value = "";
   inputEl.style.height = "auto";
 
-  // Bubble assistant
   const bubble = addMessage("assistant");
   let textBlock = null;
   let accumulated = "";
@@ -156,7 +401,7 @@ async function sendMessage(text) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        session_id: sessionId,
+        session_id: currentSessionId,
         message: text,
         model: modelSelect.value || null,
         approval_mode: approvalToggle.checked,
@@ -167,15 +412,12 @@ async function sendMessage(text) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-
       const parts = buffer.split("\n\n");
       buffer = parts.pop();
-
       for (const part of parts) {
         const line = part.trim();
         if (!line.startsWith("data:")) continue;
@@ -205,15 +447,13 @@ async function sendMessage(text) {
     stopBtn.classList.add("hidden");
     currentController = null;
     inputEl.focus();
+    // Refresh sidebar (judul mungkin di-auto-set, daftar berubah urutan)
+    loadSessions();
+    loadFiles(currentFilePath);
   }
 
   function handleEvent(evt) {
     switch (evt.type) {
-      case "session":
-        sessionId = evt.session_id;
-        localStorage.setItem("mk_session", sessionId);
-        break;
-
       case "text":
         if (!textBlock) {
           textBlock = addTextBlock(bubble);
@@ -221,9 +461,8 @@ async function sendMessage(text) {
         }
         accumulated += evt.content;
         textBlock.innerHTML = renderMarkdown(accumulated);
-        scrollDown();
+        scrollChatDown();
         break;
-
       case "tool_call": {
         if (textBlock) {
           textBlock.classList.remove("cursor-blink");
@@ -235,33 +474,22 @@ async function sendMessage(text) {
         bubble._lastTool = card;
         break;
       }
-
-      case "awaiting_approval": {
-        if (textBlock) {
-          textBlock.classList.remove("cursor-blink");
-          highlightCodeBlocks(textBlock);
-          textBlock = null;
-        }
+      case "awaiting_approval":
+        if (textBlock) { textBlock.classList.remove("cursor-blink"); highlightCodeBlocks(textBlock); textBlock = null; }
         addApprovalCard(bubble, evt.request_id, evt.name, evt.arguments);
         break;
-      }
-
       case "tool_result": {
         const card = bubble._lastTool;
         if (card) {
           card.classList.add("done");
           card.querySelector(".tool-icon").textContent = "✓";
-          const body = card.querySelector(".tool-body");
-          body.textContent = evt.result;
+          card.querySelector(".tool-body").textContent = evt.result;
+          if (evt.meta) addDiffToCard(card, evt.meta);
         }
-        // Kalau ada approval card belum resolved untuk tool ini, tandai
         const pending = bubble.querySelector(".approval:not(.resolved)");
-        if (pending) {
-          pending.classList.add("resolved");
-        }
+        if (pending) pending.classList.add("resolved");
         break;
       }
-
       case "error": {
         if (textBlock) { textBlock.classList.remove("cursor-blink"); textBlock = null; }
         const errBlock = addTextBlock(bubble);
@@ -270,7 +498,6 @@ async function sendMessage(text) {
         errBlock.textContent = "⚠ " + evt.message;
         break;
       }
-
       case "done":
         if (textBlock) {
           textBlock.classList.remove("cursor-blink");
@@ -282,11 +509,125 @@ async function sendMessage(text) {
   }
 }
 
-// ---------- Event listeners ----------
-sendBtn.addEventListener("click", () => sendMessage(inputEl.value));
-stopBtn.addEventListener("click", () => {
-  if (currentController) currentController.abort();
+// =============================================================
+// FILE BROWSER
+// =============================================================
+async function loadFiles(path = "") {
+  currentFilePath = path;
+  try {
+    const r = await fetch(`/api/files?path=${encodeURIComponent(path || ".")}`);
+    if (!r.ok) {
+      fileListEl.innerHTML = '<div class="file-list-empty">gagal memuat</div>';
+      return;
+    }
+    const data = await r.json();
+    renderBreadcrumb(data.path);
+    renderFileList(data.entries, data.path);
+  } catch {
+    fileListEl.innerHTML = '<div class="file-list-empty">gagal memuat</div>';
+  }
+}
+
+function renderBreadcrumb(path) {
+  fileBreadcrumbEl.innerHTML = "";
+  const root = document.createElement("span");
+  root.className = "crumb";
+  root.textContent = "workspace";
+  root.addEventListener("click", () => loadFiles(""));
+  fileBreadcrumbEl.appendChild(root);
+  if (!path) return;
+  const parts = path.split("/").filter(Boolean);
+  let acc = "";
+  for (const part of parts) {
+    acc = acc ? acc + "/" + part : part;
+    const sep = document.createElement("span");
+    sep.className = "sep";
+    sep.textContent = "/";
+    fileBreadcrumbEl.appendChild(sep);
+    const c = document.createElement("span");
+    c.className = "crumb";
+    c.textContent = part;
+    const target = acc;
+    c.addEventListener("click", () => loadFiles(target));
+    fileBreadcrumbEl.appendChild(c);
+  }
+}
+
+function renderFileList(entries, currentPath) {
+  fileListEl.innerHTML = "";
+  if (currentPath) {
+    const up = document.createElement("div");
+    up.className = "file-item dir";
+    up.innerHTML = '<span class="file-icon">↰</span><span class="file-name">..</span>';
+    up.addEventListener("click", () => {
+      const parent = currentPath.split("/").slice(0, -1).join("/");
+      loadFiles(parent);
+    });
+    fileListEl.appendChild(up);
+  }
+  if (!entries.length) {
+    const e = document.createElement("div");
+    e.className = "file-list-empty";
+    e.textContent = "(folder kosong)";
+    fileListEl.appendChild(e);
+    return;
+  }
+  for (const entry of entries) {
+    const item = document.createElement("div");
+    item.className = "file-item" + (entry.is_dir ? " dir" : "");
+    const icon = entry.is_dir ? "▸" : "≡";
+    const size = entry.is_dir ? "" : `<span class="file-size">${humanSize(entry.size)}</span>`;
+    item.innerHTML = `
+      <span class="file-icon">${icon}</span>
+      <span class="file-name">${escapeHtml(entry.name)}</span>
+      ${size}`;
+    item.addEventListener("click", () => {
+      if (entry.is_dir) loadFiles(entry.path);
+      else openFilePreview(entry.path);
+    });
+    fileListEl.appendChild(item);
+  }
+}
+
+function humanSize(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / 1024 / 1024).toFixed(1) + " MB";
+}
+
+async function openFilePreview(path) {
+  fileModalTitle.textContent = path;
+  fileModalBody.textContent = "memuat…";
+  fileModal.classList.remove("hidden");
+  try {
+    const r = await fetch(`/api/files/content?path=${encodeURIComponent(path)}`);
+    if (!r.ok) {
+      const err = await r.json();
+      fileModalBody.textContent = "Error: " + (err.detail || r.statusText);
+      return;
+    }
+    const data = await r.json();
+    fileModalBody.textContent = data.content + (data.truncated ? "\n\n... (file terlalu besar, dipotong)" : "");
+    fileModalBody.className = "";
+    try { hljs.highlightElement(fileModalBody); } catch {}
+  } catch (e) {
+    fileModalBody.textContent = "Gagal memuat: " + e.message;
+  }
+}
+
+fileModalClose.addEventListener("click", () => fileModal.classList.add("hidden"));
+fileModal.querySelector(".modal-backdrop").addEventListener("click", () => fileModal.classList.add("hidden"));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !fileModal.classList.contains("hidden")) {
+    fileModal.classList.add("hidden");
+  }
 });
+
+// =============================================================
+// EVENT LISTENERS
+// =============================================================
+sendBtn.addEventListener("click", () => sendMessage(inputEl.value));
+stopBtn.addEventListener("click", () => currentController && currentController.abort());
 
 inputEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
@@ -294,29 +635,19 @@ inputEl.addEventListener("keydown", (e) => {
     sendMessage(inputEl.value);
   }
 });
-
 inputEl.addEventListener("input", () => {
   inputEl.style.height = "auto";
   inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + "px";
 });
 
-document.querySelectorAll(".example").forEach((btn) => {
-  btn.addEventListener("click", () => sendMessage(btn.textContent));
+newChatBtn.addEventListener("click", createNewSession);
+refreshFilesBtn.addEventListener("click", () => loadFiles(currentFilePath));
+sidebarToggleBtn.addEventListener("click", () => {
+  sidebarEl.classList.toggle("collapsed");
+  localStorage.setItem("mk_sidebar_collapsed", sidebarEl.classList.contains("collapsed"));
 });
 
-resetBtn.addEventListener("click", async () => {
-  if (sessionId) {
-    await fetch("/api/reset", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: sessionId }),
-    });
-  }
-  chatEl.innerHTML = "";
-  location.reload();
-});
-
-// Simpan preferensi toggle approval & model
+// Preferensi tersimpan
 approvalToggle.checked = localStorage.getItem("mk_approval") !== "false";
 approvalToggle.addEventListener("change", () => {
   localStorage.setItem("mk_approval", approvalToggle.checked);
@@ -324,12 +655,22 @@ approvalToggle.addEventListener("change", () => {
 modelSelect.addEventListener("change", () => {
   localStorage.setItem("mk_model", modelSelect.value);
 });
+if (localStorage.getItem("mk_sidebar_collapsed") === "true") {
+  sidebarEl.classList.add("collapsed");
+}
 
-// ---------- Cek status & isi dropdown model ----------
+// Welcome examples (initial render)
+document.querySelectorAll(".example").forEach((btn) => {
+  btn.addEventListener("click", () => sendMessage(btn.textContent));
+});
+
+// =============================================================
+// HEALTH & MODELS
+// =============================================================
 async function loadModels() {
   try {
-    const res = await fetch("/api/models");
-    const data = await res.json();
+    const r = await fetch("/api/models");
+    const data = await r.json();
     const saved = localStorage.getItem("mk_model");
     const initial = saved && data.models.includes(saved) ? saved : data.default;
     modelSelect.innerHTML = "";
@@ -347,8 +688,8 @@ async function loadModels() {
 
 async function checkHealth() {
   try {
-    const res = await fetch("/api/health");
-    const data = await res.json();
+    const r = await fetch("/api/health");
+    const data = await r.json();
     if (data.configured) {
       statusDot.className = "dot ok";
       statusText.textContent = "siap";
@@ -362,5 +703,10 @@ async function checkHealth() {
   }
 }
 
+// =============================================================
+// INIT
+// =============================================================
 checkHealth();
 loadModels();
+loadSessions().then(loadMessagesForCurrent);
+loadFiles("");

@@ -3,19 +3,26 @@
 Versi mini dari [Kiro](https://kiro.dev): aplikasi web AI coding agent yang
 ditenagai oleh **DigitalOcean Serverless Inference API**.
 
-Agent dapat **membaca file, menulis file, melihat isi direktori, dan menjalankan
-perintah shell** — semua dibatasi (sandboxed) di dalam folder `workspace/`.
+Agent dapat **membaca file, menulis file, mengedit sebagian file, melihat
+direktori, dan menjalankan perintah shell** — semua dibatasi (sandboxed)
+di dalam folder `workspace/`. Percakapan tersimpan di SQLite agar tidak
+hilang saat server restart.
 
 ## Fitur
 
 - 🧠 **Agent loop** dengan tool calling (format OpenAI-compatible).
 - ⚡ **Streaming** jawaban token demi token via Server-Sent Events.
-- 🎨 **Markdown lengkap** + syntax highlighting (highlight.js, tema atom-one-dark).
+- 🎨 **Markdown lengkap** + syntax highlighting (highlight.js).
 - 🔧 **5 tools**: `read_file`, `write_file`, `edit_file`, `list_directory`, `run_command`.
-- 🛡️ **Mode aman** (toggle): minta persetujuan sebelum tool berisiko (write/edit/run).
-- 🛑 **Tombol Stop**: hentikan agent yang sedang berjalan kapan saja.
+- 🛡️ **Mode aman**: minta persetujuan sebelum tool berisiko (write/edit/run).
+- 🛑 **Tombol Stop**: hentikan agent kapan saja.
 - 🔀 **Pilih model dari UI**: dropdown daftar model DigitalOcean.
 - 🔒 **Sandbox**: semua operasi file dibatasi di dalam `workspace/`.
+- 💾 **Persistence SQLite**: percakapan tersimpan & bertahan saat restart.
+- 📑 **Sidebar multi-sesi**: daftar percakapan + tombol "Chat baru", rename & delete.
+- 📁 **File browser**: jelajahi & preview file workspace dari UI.
+- 🎯 **Diff viewer**: setiap `write_file`/`edit_file` menampilkan unified diff berwarna.
+- 🏷️ **Auto-title**: judul sesi diambil otomatis dari pesan pertama.
 
 ## Arsitektur
 
@@ -23,11 +30,11 @@ perintah shell** — semua dibatasi (sandboxed) di dalam folder `workspace/`.
                      ┌──────────────┐
    Browser  ◄──SSE──►│   FastAPI    │◄──HTTPS──► DigitalOcean
   (chat UI)          │  Agent Loop  │           inference.do-ai.run
-                     └──────┬───────┘
-                            │  tools
-                     ┌──────▼───────┐
-                     │  workspace/  │
-                     └──────────────┘
+                     └──┬────────┬──┘
+                tools   │        │   persistence
+                  ┌─────▼──┐   ┌─▼────────────┐
+                  │workspace│  │ SQLite (data/)│
+                  └────────┘   └───────────────┘
 ```
 
 ## Setup
@@ -58,12 +65,11 @@ Buka `http://127.0.0.1:8000` di browser.
 |----------|---------|-----------|
 | `MODEL_ACCESS_KEY` | (wajib) | API key DigitalOcean inference |
 | `DO_BASE_URL` | `https://inference.do-ai.run/v1` | Endpoint inference |
-| `DO_MODEL` | `openai-gpt-4o` | Nama model. Pilih model yang mendukung tool calling. |
+| `DO_MODEL` | `openai-gpt-4o` | Nama model default. Pilih yang mendukung tool calling. |
 | `WORKSPACE_DIR` | `workspace` | Folder kerja agent (relatif terhadap root proyek) |
 | `COMMAND_TIMEOUT` | `30` | Batas waktu eksekusi perintah shell (detik) |
 
-> Untuk daftar model yang tersedia, lihat dokumentasi
-> [Available Foundation Models](https://docs.digitalocean.com/products/inference-hub/details/foundation-models/).
+> Daftar model tersedia: lihat [Available Foundation Models](https://docs.digitalocean.com/products/inference-hub/details/foundation-models/).
 
 ## Struktur
 
@@ -71,15 +77,41 @@ Buka `http://127.0.0.1:8000` di browser.
 software-engineering/
 ├── app/
 │   ├── config.py        # Variabel environment & path workspace
-│   ├── tools.py         # 4 tools + skema OpenAI + sandbox
+│   ├── db.py            # Persistence SQLite (sessions + messages)
+│   ├── tools.py         # 5 tools + skema OpenAI + sandbox + diff metadata
 │   ├── do_client.py     # Klien OpenAI yang mengarah ke DigitalOcean
-│   ├── agent.py         # Agent loop streaming + tool calling
-│   ├── main.py          # FastAPI: /api/health, /api/chat, /api/reset
+│   ├── agent.py         # Agent loop streaming + tool calling + approval
+│   ├── main.py          # FastAPI endpoints
 │   └── static/          # Frontend (HTML, CSS, JS)
+├── data/                # SQLite DB (auto-created, gitignored)
 ├── workspace/           # Tempat agent menulis file
 ├── requirements.txt
 └── .env.example
 ```
+
+## API endpoints
+
+| Method | Path | Keterangan |
+|--------|------|------------|
+| GET | `/api/health` | Status konfigurasi & nama model default |
+| GET | `/api/models` | Daftar model (DigitalOcean atau fallback) |
+| GET | `/api/sessions` | Daftar semua sesi |
+| POST | `/api/sessions` | Buat sesi baru `{title?}` |
+| GET | `/api/sessions/{id}` | Detail sesi |
+| PATCH | `/api/sessions/{id}` | Rename `{title}` |
+| DELETE | `/api/sessions/{id}` | Hapus sesi (cascade pesan) |
+| GET | `/api/sessions/{id}/messages` | Riwayat pesan (untuk re-render UI) |
+| POST | `/api/chat` | Stream SSE: `{session_id, message, model?, approval_mode?}` |
+| POST | `/api/approve` | Resolusi approval: `{request_id, decision}` |
+| GET | `/api/files?path=` | Daftar isi direktori workspace |
+| GET | `/api/files/content?path=` | Baca isi sebuah file (preview, max 200KB) |
+
+## Mode aman & approval
+
+Saat toggle **Mode aman** aktif (default), setiap kali agent ingin memanggil
+`write_file`, `edit_file`, atau `run_command`, UI menampilkan kartu permintaan
+persetujuan. Klik **Izinkan** atau **Tolak** — model akan menerima feedback
+keputusanmu.
 
 ## Contoh perintah
 
@@ -88,26 +120,11 @@ software-engineering/
 - "Buat skrip Python untuk menghitung 100 bilangan prima pertama."
 - "Edit `hello.py` agar mencetak 'Halo Indonesia' (pakai edit_file)."
 
-## Mode aman & approval
-
-Saat toggle **Mode aman** aktif (default), setiap kali agent ingin memanggil
-`write_file`, `edit_file`, atau `run_command`, UI akan menampilkan kartu
-permintaan persetujuan. Klik **Izinkan** untuk lanjut atau **Tolak** untuk
-membatalkan langkah itu (model akan menerima feedback dan bisa memilih
-pendekatan lain).
-
-## API endpoints
-
-| Method | Path | Keterangan |
-|--------|------|------------|
-| GET | `/api/health` | Status konfigurasi & nama model default |
-| GET | `/api/models` | Daftar model (dari DigitalOcean atau fallback) |
-| POST | `/api/chat` | Stream SSE: `{session_id, message, model?, approval_mode?}` |
-| POST | `/api/approve` | Resolusi approval: `{request_id, decision: "approve"|"reject"}` |
-| POST | `/api/reset` | Reset riwayat sesi |
-
 ## Catatan keamanan
 
-- Tools dibatasi pada folder `workspace/` (path traversal diblokir).
+- Tools dibatasi pada folder `workspace/` (path traversal diblokir di tingkat
+  filesystem dan API endpoints).
 - Perintah shell tetap dijalankan di mesin host — gunakan dengan hati-hati,
   hanya berikan API key dan jalankan di lingkungan tepercaya.
+- Database SQLite menyimpan riwayat percakapan termasuk tool outputs;
+  jangan commit folder `data/` (sudah di `.gitignore`).
