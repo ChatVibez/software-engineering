@@ -13,5 +13,8 @@ env/
 workspace/*
 !workspace/.gitkeep
 
+# Database lokal
+data/
+
 # OS
 .DS_Store

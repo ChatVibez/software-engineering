@@ -2,11 +2,21 @@
 
 Semua operasi file dibatasi (sandboxed) di dalam WORKSPACE_DIR demi keamanan,
 sehingga agent tidak bisa membaca/menulis di luar folder kerja.
+
+Tool functions mengembalikan salah satu dari:
+- str — hanya teks hasil untuk model
+- tuple[str, dict] — teks hasil + metadata untuk UI (mis. diff data)
+
+`execute_tool` selalu mengembalikan tuple (result_str, meta_or_None).
 """
+import difflib
 import subprocess
 from pathlib import Path
+from typing import Optional, Tuple, Union
 
 from . import config
+
+ToolReturn = Union[str, Tuple[str, dict]]
 
 
 class ToolError(Exception):
@@ -15,7 +25,6 @@ class ToolError(Exception):
 
 def _safe_path(relative_path: str) -> Path:
     """Pastikan path berada di dalam WORKSPACE_DIR. Cegah path traversal."""
-    # Hilangkan slash di depan agar selalu dianggap relatif
     cleaned = relative_path.lstrip("/")
     target = (config.WORKSPACE_DIR / cleaned).resolve()
     workspace = config.WORKSPACE_DIR.resolve()
@@ -24,6 +33,37 @@ def _safe_path(relative_path: str) -> Path:
             f"Akses ditolak: '{relative_path}' berada di luar folder workspace."
         )
     return target
+
+
+def _diff_meta(path: str, before: str, after: str) -> dict:
+    """Bangun struktur diff untuk frontend.
+
+    Mengembalikan dict berisi unified diff (string) plus statistik tambahan.
+    Maks 800 baris diff dipotong agar payload tidak meledak.
+    """
+    diff_lines = list(
+        difflib.unified_diff(
+            before.splitlines(),
+            after.splitlines(),
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+            lineterm="",
+            n=3,
+        )
+    )
+    truncated = False
+    if len(diff_lines) > 800:
+        diff_lines = diff_lines[:800] + ["... (diff dipotong)"]
+        truncated = True
+    added = sum(1 for line in diff_lines if line.startswith("+") and not line.startswith("+++"))
+    removed = sum(1 for line in diff_lines if line.startswith("-") and not line.startswith("---"))
+    return {
+        "diff": "\n".join(diff_lines),
+        "path": path,
+        "added": added,
+        "removed": removed,
+        "truncated": truncated,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -42,15 +82,32 @@ def read_file(path: str) -> str:
     return content if content else "(file kosong)"
 
 
-def write_file(path: str, content: str) -> str:
+def write_file(path: str, content: str) -> Tuple[str, dict]:
     target = _safe_path(path)
+    # Tangkap "before" untuk diff. Jika file belum ada, pakai string kosong.
+    before = ""
+    is_new = not target.exists()
+    if not is_new and target.is_file():
+        try:
+            before = target.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            before = ""
+
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
     lines = content.count("\n") + 1 if content else 0
-    return f"Berhasil menulis {len(content)} karakter ({lines} baris) ke {path}"
+
+    msg = (
+        f"File baru dibuat: {path} ({len(content)} karakter, {lines} baris)"
+        if is_new
+        else f"Berhasil menulis {len(content)} karakter ({lines} baris) ke {path}"
+    )
+    meta = _diff_meta(path, before, content)
+    meta["operation"] = "create" if is_new else "overwrite"
+    return msg, meta
 
 
-def edit_file(path: str, old_str: str, new_str: str) -> str:
+def edit_file(path: str, old_str: str, new_str: str) -> Tuple[str, dict]:
     """Ganti potongan teks `old_str` dengan `new_str` pada file.
 
     `old_str` harus muncul tepat satu kali agar pengeditan tidak ambigu.
@@ -67,16 +124,22 @@ def edit_file(path: str, old_str: str, new_str: str) -> str:
         raise ToolError("old_str dan new_str sama; tidak ada yang diubah.")
     occurrences = original.count(old_str)
     if occurrences == 0:
-        raise ToolError("old_str tidak ditemukan di file. Pastikan persis sama (whitespace, baris baru).")
+        raise ToolError(
+            "old_str tidak ditemukan di file. Pastikan persis sama (whitespace, baris baru)."
+        )
     if occurrences > 1:
         raise ToolError(
             f"old_str ditemukan {occurrences} kali; tambahkan konteks sekitar agar unik."
         )
 
-    target.write_text(original.replace(old_str, new_str, 1), encoding="utf-8")
+    new_content = original.replace(old_str, new_str, 1)
+    target.write_text(new_content, encoding="utf-8")
     delta = len(new_str) - len(old_str)
     sign = "+" if delta >= 0 else ""
-    return f"Berhasil mengedit {path} ({sign}{delta} karakter)"
+    msg = f"Berhasil mengedit {path} ({sign}{delta} karakter)"
+    meta = _diff_meta(path, original, new_content)
+    meta["operation"] = "edit"
+    return msg, meta
 
 
 def list_directory(path: str = ".") -> str:
@@ -233,16 +296,26 @@ TOOL_FUNCTIONS = {
 RISKY_TOOLS = {"write_file", "edit_file", "run_command"}
 
 
-def execute_tool(name: str, arguments: dict) -> str:
-    """Jalankan tool berdasarkan nama dan argumen. Selalu kembalikan string."""
+def execute_tool(name: str, arguments: dict) -> Tuple[str, Optional[dict]]:
+    """Jalankan tool berdasarkan nama dan argumen.
+
+    Selalu kembalikan tuple (result_string, meta_or_None).
+    `result_string` adalah teks yang dikirim ke model;
+    `meta` adalah data tambahan untuk UI (mis. diff), tidak dilihat model.
+    """
     func = TOOL_FUNCTIONS.get(name)
     if func is None:
-        return f"Error: tool tidak dikenal '{name}'."
+        return f"Error: tool tidak dikenal '{name}'.", None
     try:
-        return func(**arguments)
+        result = func(**arguments)
     except ToolError as exc:
-        return f"Error: {exc}"
+        return f"Error: {exc}", None
     except TypeError as exc:
-        return f"Error: argumen tidak valid untuk '{name}': {exc}"
-    except Exception as exc:  # noqa: BLE001 - kembalikan error apa pun ke model
-        return f"Error tak terduga saat menjalankan '{name}': {exc}"
+        return f"Error: argumen tidak valid untuk '{name}': {exc}", None
+    except Exception as exc:  # noqa: BLE001
+        return f"Error tak terduga saat menjalankan '{name}': {exc}", None
+
+    if isinstance(result, tuple):
+        text, meta = result
+        return text, meta
+    return result, None

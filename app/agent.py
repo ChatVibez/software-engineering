@@ -1,15 +1,17 @@
 """Agent loop: inti dari "mini-Kiro".
 
-Pola kerjanya (seperti Kiro):
-  1. Kirim percakapan + daftar tools ke model.
-  2. Stream teks jawaban token-per-token.
-  3. Jika model meminta pemanggilan tool, kumpulkan tool_calls dari stream,
-     mintai persetujuan jika tool berisiko & approval mode aktif,
-     jalankan tool-nya, masukkan hasilnya ke percakapan.
+Persistence: agent menerima session_id dan memuat riwayat dari SQLite.
+Setiap pesan baru (user, assistant, tool) disimpan ke DB segera setelah
+dihasilkan agar tidak hilang jika klien tiba-tiba terputus.
+
+Pola kerja:
+  1. Simpan pesan user, lalu muat seluruh riwayat dari DB.
+  2. Kirim ke model + daftar tools, stream teks token-per-token.
+  3. Jika model meminta tool, kumpulkan tool_calls, mintai persetujuan
+     bila perlu, jalankan, simpan hasil ke DB.
   4. Ulangi sampai model menjawab tanpa meminta tool lagi.
 
-Setiap kejadian penting dikirim keluar sebagai "event" agar bisa
-ditampilkan secara real-time di frontend (via Server-Sent Events).
+Setiap kejadian penting dikirim sebagai "event" untuk frontend (SSE).
 """
 from __future__ import annotations
 
@@ -18,7 +20,7 @@ import threading
 import uuid
 from typing import Generator
 
-from . import config, tools
+from . import config, db, tools
 from .do_client import get_client
 
 SYSTEM_PROMPT = """Kamu adalah mini-Kiro, asisten coding AI yang bekerja di dalam sebuah workspace.
@@ -45,13 +47,11 @@ APPROVAL_TIMEOUT_SECONDS = 300
 # ---------------------------------------------------------------------------
 # State sinkronisasi untuk approval mode
 # ---------------------------------------------------------------------------
-# Dipakai bersama oleh agent loop dan endpoint /api/approve di main.py.
-# Tiap entri berbentuk: {"event": threading.Event, "decision": "approve"|"reject"|None}
 PENDING_APPROVALS: dict[str, dict] = {}
 
 
 def submit_approval(request_id: str, decision: str) -> bool:
-    """Resolusi approval dari endpoint HTTP. Mengembalikan True jika ID dikenal."""
+    """Resolusi approval dari endpoint HTTP. True jika ID dikenal."""
     entry = PENDING_APPROVALS.get(request_id)
     if entry is None:
         return False
@@ -67,35 +67,50 @@ def _event(event_type: str, **data) -> dict:
     return {"type": event_type, **data}
 
 
+def _request_approval(name: str, args: dict) -> Generator[dict, None, tuple[str, str]]:
+    """Sub-generator: emit event awaiting_approval lalu blokir sampai diputuskan."""
+    request_id = uuid.uuid4().hex
+    event = threading.Event()
+    PENDING_APPROVALS[request_id] = {"event": event, "decision": None}
+
+    yield _event(
+        "awaiting_approval",
+        request_id=request_id,
+        name=name,
+        arguments=args,
+    )
+
+    finished = event.wait(timeout=APPROVAL_TIMEOUT_SECONDS)
+    entry = PENDING_APPROVALS.pop(request_id, {"decision": None})
+    if not finished:
+        return request_id, "timeout"
+    return request_id, entry.get("decision") or "reject"
+
+
 def run_agent(
-    messages: list[dict],
+    session_id: str,
     model: str | None = None,
     approval_mode: bool = False,
-) -> Generator[dict, None, list[dict]]:
-    """Jalankan agent loop.
+) -> Generator[dict, None, None]:
+    """Jalankan agent loop untuk satu giliran percakapan.
 
-    Args:
-        messages: riwayat percakapan (tanpa system prompt; akan ditambahkan di sini).
-        model: nama model untuk override default config.
-        approval_mode: jika True, tools berisiko (write/edit/run) butuh persetujuan.
+    Pesan user diasumsikan sudah disimpan ke DB oleh pemanggil (main.py).
+    Agent memuat seluruh riwayat dari DB lalu mulai loop. Setiap pesan baru
+    (assistant/tool) disimpan ke DB segera saat dihasilkan.
 
-    Yields:
-        dict event:
-          - {type: "text", content}
-          - {type: "tool_call", name, arguments}
-          - {type: "tool_result", name, result}
-          - {type: "awaiting_approval", request_id, name, arguments}
-          - {type: "tool_rejected", name}
-          - {type: "error", message}
-          - {type: "done"}
-
-    Returns:
-        Daftar pesan baru yang dihasilkan untuk disimpan ke sesi.
+    Yields event:
+      - {type: "text", content}
+      - {type: "tool_call", name, arguments}
+      - {type: "tool_result", name, result, meta?}
+      - {type: "awaiting_approval", request_id, name, arguments}
+      - {type: "error", message}
+      - {type: "done"}
     """
+    history = db.list_messages(session_id)
+    convo = [{"role": "system", "content": SYSTEM_PROMPT}] + history
+
     client = get_client()
     use_model = model or config.DO_MODEL
-    convo = [{"role": "system", "content": SYSTEM_PROMPT}] + messages
-    new_messages: list[dict] = []
 
     for _ in range(MAX_ITERATIONS):
         # --- Panggil model dengan streaming ---
@@ -108,7 +123,7 @@ def run_agent(
             )
         except Exception as exc:  # noqa: BLE001
             yield _event("error", message=f"Gagal memanggil model: {exc}")
-            return new_messages
+            return
 
         content_parts: list[str] = []
         tool_calls_acc: dict[int, dict] = {}
@@ -139,17 +154,17 @@ def run_agent(
                             slot["arguments"] += tc.function.arguments
         except Exception as exc:  # noqa: BLE001
             yield _event("error", message=f"Error saat streaming: {exc}")
-            return new_messages
+            return
 
         assistant_text = "".join(content_parts)
 
-        # --- Tidak ada tool yang diminta: selesai ---
+        # --- Tidak ada tool yang diminta: simpan & selesai ---
         if not tool_calls_acc:
-            new_messages.append({"role": "assistant", "content": assistant_text})
+            db.add_message(session_id, {"role": "assistant", "content": assistant_text})
             yield _event("done")
-            return new_messages
+            return
 
-        # --- Ada tool calls: catat pesan assistant lalu jalankan tiap tool ---
+        # --- Ada tool calls: simpan pesan assistant lengkap ---
         ordered_calls = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
         assistant_msg = {
             "role": "assistant",
@@ -167,8 +182,9 @@ def run_agent(
             ],
         }
         convo.append(assistant_msg)
-        new_messages.append(assistant_msg)
+        db.add_message(session_id, assistant_msg)
 
+        # --- Jalankan tiap tool ---
         for call in ordered_calls:
             name = call["name"]
             raw_args = call["arguments"] or "{}"
@@ -179,56 +195,39 @@ def run_agent(
 
             yield _event("tool_call", name=name, arguments=args)
 
-            # --- Approval mode: minta izin untuk tool berisiko ---
+            # Approval mode: minta izin untuk tool berisiko
             if approval_mode and name in tools.RISKY_TOOLS:
-                request_id, decision = (yield from _request_approval(name, args))
+                _, decision = (yield from _request_approval(name, args))
                 if decision != "approve":
                     reason = "ditolak oleh pengguna" if decision == "reject" else "timeout"
-                    result = f"Aksi {reason}: model tidak akan menjalankan {name}."
-                    yield _event("tool_result", name=name, result=result)
+                    result_text = f"Aksi {reason}: model tidak akan menjalankan {name}."
+                    yield _event("tool_result", name=name, result=result_text)
                     tool_msg = {
                         "role": "tool",
                         "tool_call_id": call["id"],
-                        "content": result,
+                        "content": result_text,
                     }
                     convo.append(tool_msg)
-                    new_messages.append(tool_msg)
+                    db.add_message(session_id, tool_msg)
                     continue
 
-            # --- Eksekusi tool ---
-            result = tools.execute_tool(name, args)
-            yield _event("tool_result", name=name, result=result)
+            # Eksekusi tool
+            result_text, meta = tools.execute_tool(name, args)
+            evt = {"name": name, "result": result_text}
+            if meta is not None:
+                evt["meta"] = meta
+            yield _event("tool_result", **evt)
+
             tool_msg = {
                 "role": "tool",
                 "tool_call_id": call["id"],
-                "content": result,
+                "content": result_text,
             }
             convo.append(tool_msg)
-            new_messages.append(tool_msg)
+            db.add_message(session_id, tool_msg)
         # Lanjut iterasi: model membaca hasil tool dan menentukan langkah berikut
 
     yield _event(
         "error",
         message=f"Mencapai batas {MAX_ITERATIONS} langkah tanpa penyelesaian.",
     )
-    return new_messages
-
-
-def _request_approval(name: str, args: dict) -> Generator[dict, None, tuple[str, str]]:
-    """Sub-generator: emit event awaiting_approval lalu blokir sampai diputuskan."""
-    request_id = uuid.uuid4().hex
-    event = threading.Event()
-    PENDING_APPROVALS[request_id] = {"event": event, "decision": None}
-
-    yield _event(
-        "awaiting_approval",
-        request_id=request_id,
-        name=name,
-        arguments=args,
-    )
-
-    finished = event.wait(timeout=APPROVAL_TIMEOUT_SECONDS)
-    entry = PENDING_APPROVALS.pop(request_id, {"decision": None})
-    if not finished:
-        return request_id, "timeout"
-    return request_id, entry.get("decision") or "reject"
